@@ -619,13 +619,13 @@ export default function HomePage() {
   const nearestNode = (G: GraphData, lat: number, lon: number): string | null => {
     let b: string | null = null;
     let bd = 1e12;
-    for (const [id, n] of G.nodes) {
+    G.nodes.forEach((n, id) => {
       const d = dist({ lat, lon }, n);
       if (d < bd) {
         bd = d;
         b = id;
       }
-    }
+    });
     return b;
   };
 
