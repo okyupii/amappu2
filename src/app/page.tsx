@@ -861,15 +861,40 @@ export default function HomePage() {
       ).addTo(routeLayerRef.current!);
     }
 
-    const fmt = (d: number) => (d >= 1000 ? (d / 1000).toFixed(2) + " km" : Math.round(d) + " m");
+const fmt = (d: number) => (d >= 1000 ? (d / 1000).toFixed(2) + " km" : Math.round(d) + " m");
     const shortDist = sp.edges.reduce((sum, e) => sum + e.len, 0);
     const avoidDist = ap ? ap.edges.reduce((sum, e) => sum + e.len, 0) : shortDist;
+
+    // 危険度の合計を計算
+    const shortRisk = sp.edges.reduce((sum, e) => sum + e.r, 0);
+    const avoidRisk = ap ? ap.edges.reduce((sum, e) => sum + e.r, 0) : shortRisk;
 
     setResults({
       shortText: fmt(shortDist),
       avoidText: fmt(avoidDist),
     });
-    setStatus("ルート検索が完了しました。青線が水ハネ回避ルートです。");
+
+    // 状況に応じたおすすめ一言コメントを作成
+    let advice = "";
+    if (shortRisk <= 0.01) {
+      advice = "✨ 最短ルート上に水ハネの危険はありません！そのまま快適に進めます。";
+    } else {
+      const diffDist = Math.max(0, avoidDist - shortDist);
+      const diffMin = Math.max(1, Math.round(diffDist / 80)); // 徒歩80m/分で換算
+      const reduction = Math.max(0, Math.round(((shortRisk - avoidRisk) / shortRisk) * 100));
+
+      if (reduction >= 10) {
+        if (diffDist < 20) {
+          advice = `💡 ほぼ同じ距離（+${Math.round(diffDist)}m）で、水ハネ危険度を ${reduction}% 減らせます！`;
+        } else {
+          advice = `💡 ＋約${diffMin}分（+${Math.round(diffDist)}m）遠回りするだけで、水ハネ危険度を ${reduction}% 減らせます！`;
+        }
+      } else {
+        advice = "⚠️ 近くに迂回路がないため同じルートになります。車の通過に気をつけて進んでください！";
+      }
+    }
+
+    setStatus(advice);
   };
 
   const arrowDeg = (wind.dir + 180) % 360;
