@@ -220,6 +220,7 @@ export default function HomePage() {
 
     repLayer.clearLayers();
     for (const r of reportsRef.current) {
+      if (r.rain > rainRef.current) continue;
       const timeStr = new Date(r.t).toLocaleTimeString("ja-JP", {
         month: "numeric",
         day: "numeric",
