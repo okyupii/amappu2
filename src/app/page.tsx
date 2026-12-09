@@ -207,7 +207,11 @@ export default function HomePage() {
   const reportsRef = useRef<ReportItem[]>([]);
   const graphRef = useRef<GraphData | null>(null);
   const amedasTableRef = useRef<Record<string, { lat: [number, number]; lon: [number, number]; kjName: string }> | null>(null);
-
+　const rainRef = useRef(0);
+  useEffect(() => {
+    rainRef.current = rain;
+    drawReports();
+  }, [rain]);
   // 報告ピンの描画
   const drawReports = () => {
     const L = LRef.current;
