@@ -313,8 +313,10 @@ const [results, setResults] = useState<{
     setModalOpen(true);
   };
 
+  
   const updatePins = () => {
-    const updatePins = () => {
+    const L = LRef.current;
+
     const L = LRef.current;
     const pinLayer = pinLayerRef.current;
     if (!L || !pinLayer) return;
@@ -410,8 +412,7 @@ const [results, setResults] = useState<{
       L.Icon.Default.mergeOptions({
         iconRetinaUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png",
         iconUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png",
-        shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png",
-      });
+        const map = L.map(mapContainerRef.current, { zoomControl: false }).setView([36.541, 136.658], 15);
       
       L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
 
@@ -433,9 +434,13 @@ const [results, setResults] = useState<{
           return;
         }
         if (modeRef.current === "start") {
-          sPRef.current = { lat, lon: lng };
-        } else {
-          gPRef.current = { lat, lon: lng };
+        if (modeRef.current === "start") {
+        sRef.current = { lat, lon: lng };
+        setStartLabel("地図上の地点"); // ← 追加
+      } else {
+        gRef.current = { lat, lon: lng };
+        setGoalLabel("地図上の地点"); // ← 追加
+      }
         }
         updatePins();
         if (modeRef.current === "start" && !gPRef.current) {
@@ -557,6 +562,7 @@ const [results, setResults] = useState<{
         const title = data[0].display_name.split(",")[0];
         mapRef.current.setView([lat, lon], 16);
         sPRef.current = { lat, lon };
+        setStartLabel(title); // 
         updatePins();
         setStatus(`「${title}」を出発地に設定しました。目的地をタップしてください。`);
         setMode("goal");
