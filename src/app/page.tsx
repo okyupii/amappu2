@@ -202,6 +202,15 @@ const [results, setResults] = useState<{
   const [hasGoal, setHasGoal] = useState(false);
   const [startLabel, setStartLabel] = useState("");
   const [goalLabel, setGoalLabel] = useState("");
+  // 報告モーダル用ステート
+  const [modalOpen, setModalOpen] = useState(false);
+  const [tempReportLoc, setTempReportLoc] = useState<LatLon | null>(null);
+  const [reportTime, setReportTime] = useState("");
+  const [reportRain, setReportRain] = useState<number>(0);
+  const [reportComment, setReportComment] = useState("");
+  const [reportPhotoPreview, setReportPhotoPreview] = useState("");
+  const [fetchingReportRain, setFetchingReportRain] = useState(false);
+  const [submittingReport, setSubmittingReport] = useState(false);
 
   // Leaflet・内部データ用Ref
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -435,13 +444,11 @@ const [results, setResults] = useState<{
           return;
         }
         if (modeRef.current === "start") {
-        if (modeRef.current === "start") {
         sRef.current = { lat, lon: lng };
         setStartLabel("地図上の地点"); // ← 追加
       } else {
         gRef.current = { lat, lon: lng };
         setGoalLabel("地図上の地点"); // ← 追加
-      }
         }
         updatePins();
         if (modeRef.current === "start" && !gPRef.current) {
@@ -1008,7 +1015,7 @@ const [results, setResults] = useState<{
       advice = `すべてを避けるルートが見つかりません。最短ルート上に水はね警戒箇所が ${shortCount}か所あります。`;
     }
 
-    setStatus(advice);
+    setStatus(advice);const arrowDeg = (wind.dir + 180) % 360;
   };
 
  const arrowDeg = (wind.dir + 180) % 360;
@@ -2327,7 +2334,7 @@ const [results, setResults] = useState<{
                     if (!tempReportLoc) return;
                     setFetchingReportRain(true);
                     try {
-                      const r = await fetchAmedasRain(tempReportLoc.lat, tempReportLoc.lon);
+                     const r = await fetchRain(tempReportLoc.lat, tempReportLoc.lon);
                       if (r) setReportRain(r.rain);
                     } finally {
                       setFetchingReportRain(false);
