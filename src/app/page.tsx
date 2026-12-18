@@ -177,17 +177,31 @@ export default function HomePage() {
   const [wind, setWind] = useState<{ speed: number; dir: number; dirName: string }>({ speed: 0, dir: 0, dirName: "-" });
   const [radarActive, setRadarActive] = useState(false);
   const [status, setStatus] = useState("場所を検索するか、タブを切り替えて地図をタップし、出発地・目的地を設定してください。");
-  const [results, setResults] = useState<{ shortText: string; avoidText: string } | null>(null);
+const [results, setResults] = useState<{
+    shortText: string;
+    avoidText: string;
+    shortMin: number;
+    avoidMin: number;
+    shortCount: number;
+    avoidCount: number;
+    reduction: number;
+    diffDist: number;
+    diffMin: number;
+    hasDetour: boolean;
+    shortCoords: [number, number][];
+    avoidCoords: [number, number][];
+  } | null>(null);
 
-  // 報告モーダル用ステート
-  const [modalOpen, setModalOpen] = useState(false);
-  const [tempReportLoc, setTempReportLoc] = useState<LatLon | null>(null);
-  const [reportTime, setReportTime] = useState("");
-  const [reportRain, setReportRain] = useState<number>(0);
-  const [reportComment, setReportComment] = useState("");
-  const [reportPhotoPreview, setReportPhotoPreview] = useState<string>("");
-  const [fetchingReportRain, setFetchingReportRain] = useState(false);
-  const [submittingReport, setSubmittingReport] = useState(false);
+  // 新UI用ステート
+  const [activeTab, setActiveTab] = useState<"map" | "route" | "weather">("route");
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [selectedRoute, setSelectedRoute] = useState<"avoid" | "short">("avoid");
+  const [mapStyle, setMapStyle] = useState<"light" | "std">("light");
+  const [showHelp, setShowHelp] = useState(false);
+  const [hasStart, setHasStart] = useState(false);
+  const [hasGoal, setHasGoal] = useState(false);
+  const [startLabel, setStartLabel] = useState("");
+  const [goalLabel, setGoalLabel] = useState("");
 
   // Leaflet・内部データ用Ref
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -300,16 +314,88 @@ export default function HomePage() {
   };
 
   const updatePins = () => {
+    const updatePins = () => {
     const L = LRef.current;
     const pinLayer = pinLayerRef.current;
     if (!L || !pinLayer) return;
     pinLayer.clearLayers();
-    if (sPRef.current) {
-      L.marker([sPRef.current.lat, sPRef.current.lon]).bindTooltip("出発", { permanent: true, direction: "top" }).addTo(pinLayer);
+    if (sRef.current) {
+      L.marker([sRef.current.lat, sRef.current.lon])
+        .bindTooltip("出発", { permanent: true, direction: "top" })
+        .addTo(pinLayer);
     }
-    if (gPRef.current) {
-      L.marker([gPRef.current.lat, gPRef.current.lon]).bindTooltip("目的", { permanent: true, direction: "top" }).addTo(pinLayer);
+    if (gRef.current) {
+      L.marker([gRef.current.lat, gRef.current.lon])
+        .bindTooltip("到着", { permanent: true, direction: "top" })
+        .addTo(pinLayer);
     }
+    setHasStart(Boolean(sRef.current));
+    setHasGoal(Boolean(gRef.current));
+  };
+
+  // パネル開閉時に地図サイズを自動調整
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      mapRef.current?.invalidateSize();
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [panelOpen]);
+
+  // 選択中ルートを青実線、非選択ルートをグレー破線で描画
+  useEffect(() => {
+    const L = LRef.current;
+    const layer = routeLayerRef.current;
+    if (!L || !layer) return;
+    layer.clearLayers();
+    if (!results) return;
+
+    const drawLine = (coords: [number, number][], active: boolean) => {
+      if (coords.length === 0) return;
+      L.polyline(
+        coords,
+        active
+          ? { color: "#2F7CF6", weight: 5, opacity: 0.95 }
+          : { color: "#8C9BA5", weight: 4, opacity: 0.85, dashArray: "6 6" }
+      ).addTo(layer);
+    };
+
+    if (selectedRoute === "avoid") {
+      drawLine(results.shortCoords, false);
+      drawLine(results.avoidCoords, true);
+    } else {
+      drawLine(results.avoidCoords, false);
+      drawLine(results.shortCoords, true);
+    }
+  }, [results, selectedRoute]);
+
+  const handleSwapPoints = () => {
+    if (!sRef.current && !gRef.current) return;
+    const tmp = sRef.current;
+    sRef.current = gRef.current;
+    gRef.current = tmp;
+    const tmpLabel = startLabel;
+    setStartLabel(goalLabel);
+    setGoalLabel(tmpLabel);
+    updatePins();
+    setResults(null);
+    routeLayerRef.current?.clearLayers();
+    setStatus("出発地と目的地を入れ替えました。");
+  };
+
+  const handleLocateMe = () => {
+    if (!navigator.geolocation || !mapRef.current) {
+      setStatus("位置情報を使えません。地図を動かして確認してください。");
+      return;
+    }
+    setStatus("現在地へ移動中...");
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        mapRef.current?.setView([p.coords.latitude, p.coords.longitude], 16);
+        setStatus("現在地へ移動しました。");
+      },
+      () => setStatus("位置情報を取得できませんでした。"),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   };
 
   // マップ初期化
@@ -326,9 +412,8 @@ export default function HomePage() {
         iconUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png",
         shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png",
       });
-
-      const map = L.map(mapContainerRef.current, { zoomControl: false }).setView([36.541, 136.658], 15);
-      L.control.zoom({ position: "topright" }).addTo(map);
+      
+      L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
 
       L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png", {
         maxZoom: 18,
@@ -897,287 +982,1372 @@ const fmt = (d: number) => (d >= 1000 ? (d / 1000).toFixed(2) + " km" : Math.rou
     setStatus(advice);
   };
 
-  const arrowDeg = (wind.dir + 180) % 360;
-  const arrowColor = wind.speed > 8 ? "#e53935" : wind.speed > 3 ? "#fb8c00" : wind.speed > 0 ? "#1e88e5" : "#cbd3da";
+ const arrowDeg = (wind.dir + 180) % 360;
+  const ws = wind.speed ?? 0;
+  const arrowColor =
+    ws >= 7 ? "#d95a3a" : ws >= 3 ? "#f59e0b" : ws > 0 ? "#0d8a8a" : "#64748b";
 
   return (
-    <>
+    <div className="app-root">
       <style>{`
-        :root { --prm: #1769d2; --bg: #f4f8fc; --card: #fff; --text: #1f2933; --sub: #65717b; --border: #cbd3da; }
+        :root {
+          --brand: #0d8a8a;
+          --brand-hover: #0a7373;
+          --brand-soft: #edf7f7;
+          --surface: #ffffff;
+          --muted: #f4f7f8;
+          --border: #e5ebef;
+          --text: #1f2933;
+          --sub: #64748b;
+          --hazard: #d95a3a;
+          --route-active: #2f7cf6;
+          --route-sub: #8c9ba5;
+        }
         * { box-sizing: border-box; }
-        body { margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; color: var(--text); background: var(--bg); overflow: hidden; }
-        #map { position: absolute; inset: 0; width: 100%; height: 100%; }
-        #panel {
-          position: absolute; top: 12px; left: 12px; z-index: 1000;
-          width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 24px);
-          background: var(--card); border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.2);
-          display: flex; flex-direction: column; overflow: hidden;
+        body {
+          margin: 0;
+          padding: 0;
+          font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+          color: var(--text);
+          background: var(--surface);
         }
-        .panel-header { padding: 12px 16px; background: var(--prm); color: white; font-weight: bold; font-size: 16px; display: flex; justify-content: space-between; align-items: center; }
-        .panel-content { padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
-        .tabs { display: flex; gap: 8px; }
-        .tabs button {
-          flex: 1; padding: 8px 4px; font-size: 13px; border: 1px solid var(--border);
-          background: #f6f8fa; border-radius: 8px; cursor: pointer; transition: 0.2s; color: var(--text);
+        .app-root {
+          height: 100dvh;
+          width: 100%;
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+          background: var(--surface);
         }
-        .tabs button.active { background: var(--prm); color: white; border-color: var(--prm); }
+
+        /* ヘッダー */
+        .topbar {
+          height: 58px;
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 0 18px;
+          background: var(--surface);
+          border-bottom: 1px solid var(--border);
+          z-index: 1200;
+        }
+        .brand {
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          font-weight: 800;
+          font-size: 18px;
+          color: var(--text);
+          letter-spacing: -0.02em;
+          white-space: nowrap;
+        }
+        .brand-mark {
+          width: 30px;
+          height: 30px;
+          border-radius: 50%;
+          background: var(--brand);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: #fff;
+        }
+        .nav-tabs {
+          display: flex;
+          align-items: stretch;
+          height: 100%;
+          gap: 6px;
+        }
+        .nav-tab {
+          border: none;
+          background: transparent;
+          color: var(--sub);
+          font-size: 13px;
+          font-weight: 600;
+          padding: 0 14px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          border-bottom: 2.5px solid transparent;
+          transition: color 0.15s, border-color 0.15s;
+          white-space: nowrap;
+        }
+        .nav-tab:hover { color: var(--text); }
+        .nav-tab.active {
+          color: var(--brand);
+          border-bottom-color: var(--brand);
+        }
+        .top-actions {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .icon-btn {
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          border: none;
+          background: transparent;
+          color: var(--sub);
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          transition: background 0.15s, color 0.15s;
+        }
+        .icon-btn:hover { background: var(--muted); color: var(--text); }
+        .report-cta {
+          border: none;
+          background: var(--brand);
+          color: #fff;
+          font-weight: 700;
+          font-size: 13px;
+          padding: 9px 15px;
+          border-radius: 999px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          white-space: nowrap;
+          transition: background 0.15s;
+        }
+        .report-cta:hover { background: var(--brand-hover); }
+
+        /* 本体 2カラム */
+        .workspace {
+          flex: 1;
+          min-height: 0;
+          display: flex;
+          position: relative;
+        }
+        .sidebar {
+          width: 356px;
+          flex-shrink: 0;
+          background: var(--surface);
+          border-right: 1px solid var(--border);
+          display: flex;
+          flex-direction: column;
+          overflow-y: auto;
+          z-index: 1000;
+        }
+        .sidebar-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 18px 20px 10px;
+        }
+        .sidebar-title {
+          margin: 0;
+          font-size: 19px;
+          font-weight: 800;
+          color: var(--text);
+        }
+        .sidebar-body {
+          padding: 6px 20px 20px;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+        }
+
+        /* 出発地・目的地ボックス */
+        .endpoint-box {
+          background: var(--muted);
+          border-radius: 14px;
+          padding: 8px 10px 8px 12px;
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          border: 1px solid var(--border);
+        }
+        .endpoint-list {
+          flex: 1;
+          min-width: 0;
+          display: flex;
+          flex-direction: column;
+        }
+        .endpoint-row {
+          width: 100%;
+          border: none;
+          background: transparent;
+          text-align: left;
+          padding: 8px 6px;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          cursor: pointer;
+          border-radius: 9px;
+          transition: background 0.15s;
+        }
+        .endpoint-row:hover { background: rgba(13, 138, 138, 0.06); }
+        .endpoint-row.active { background: #ffffff; box-shadow: 0 0 0 1.5px var(--brand); }
+        .endpoint-divider {
+          height: 1px;
+          background: var(--border);
+          margin: 2px 6px 2px 28px;
+        }
+        .dot-start {
+          width: 10px;
+          height: 10px;
+          border-radius: 50%;
+          background: var(--route-active);
+          flex-shrink: 0;
+        }
+        .dot-goal {
+          width: 12px;
+          height: 12px;
+          border-radius: 50%;
+          border: 2.5px solid var(--brand);
+          background: #fff;
+          flex-shrink: 0;
+        }
+        .endpoint-text { min-width: 0; flex: 1; }
+        .endpoint-label { font-size: 11px; color: var(--sub); font-weight: 600; }
+        .endpoint-value {
+          font-size: 13.5px;
+          font-weight: 700;
+          color: var(--text);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .endpoint-value.empty { color: var(--sub); font-weight: 500; }
+        .swap-btn {
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          border: none;
+          background: transparent;
+          color: var(--brand);
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .swap-btn:hover { background: rgba(13, 138, 138, 0.1); }
+
+        /* 検索バー */
+        .search-bar {
+          display: flex;
+          gap: 6px;
+        }
+        .text-input {
+          flex: 1;
+          min-width: 0;
+          padding: 9px 11px;
+          font-size: 13px;
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          background: var(--surface);
+          color: var(--text);
+          outline: none;
+        }
+        .text-input:focus { border-color: var(--brand); }
+
+        /* トグルスイッチ行 */
+        .toggle-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 4px 2px;
+          font-size: 13.5px;
+          font-weight: 600;
+          color: var(--text);
+        }
+        .switch-btn {
+          width: 44px;
+          height: 24px;
+          border-radius: 999px;
+          border: none;
+          background: #cbd5e1;
+          padding: 3px;
+          cursor: pointer;
+          position: relative;
+          transition: background 0.2s;
+        }
+        .switch-btn.on { background: var(--brand); }
+        .switch-knob {
+          width: 18px;
+          height: 18px;
+          border-radius: 50%;
+          background: #fff;
+          display: block;
+          transition: transform 0.2s;
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+        }
+        .switch-btn.on .switch-knob { transform: translateX(20px); }
+
+        /* ボタン類 */
         .btn {
-          padding: 8px 12px; font-size: 13px; border: 1px solid var(--border);
-          background: #f6f8fa; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+          padding: 9px 12px;
+          font-size: 13px;
+          font-weight: 600;
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          background: var(--surface);
+          color: var(--text);
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          transition: background 0.15s, border-color 0.15s;
         }
-        .btn:hover { background: #eaf1f7; }
-        .btn.primary { background: var(--prm); color: white; border-color: var(--prm); font-weight: bold; padding: 12px; font-size: 15px; width: 100%; }
-        .btn.primary:hover { background: #1254a8; }
-        .btn.active-toggle { background: #4caf50; color: white; border-color: #4caf50; }
-        .section { background: #f9fbfd; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
-        .section-title { font-size: 12px; color: var(--sub); font-weight: bold; margin-bottom: 8px; text-transform: uppercase; }
-        .weather-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-        .weather-row input { width: 60px; padding: 4px; border: 1px solid var(--border); border-radius: 4px; text-align: right; }
-        #compass-svg { width: 50px; height: 50px; flex-shrink: 0; }
-        .wind-info { flex: 1; font-size: 13px; line-height: 1.4; }
-        .wind-info b { font-size: 15px; color: var(--prm); }
-        #status { font-size: 13px; padding: 10px; background: #e3f0fb; border-radius: 8px; color: #0d47a1; line-height: 1.5; }
-        .result-row { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; border-bottom: 1px dashed var(--border); }
-        .result-row:last-child { border-bottom: none; }
-        .color-box { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+        .btn:hover { background: var(--muted); }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+        .btn.primary {
+          background: var(--brand);
+          color: #fff;
+          border-color: var(--brand);
+          font-weight: 700;
+        }
+        .btn.primary:hover { background: var(--brand-hover); }
+        .btn.active-mode {
+          background: var(--brand-soft);
+          color: var(--brand);
+          border-color: var(--brand);
+        }
+        .btn.danger {
+          color: #b91c1c;
+          border-color: #fecaca;
+          background: #fff;
+        }
+        .btn.danger:hover { background: #fef2f2; }
+
+        /* セクション見出し */
+        .sub-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding-top: 8px;
+          border-top: 1px solid var(--border);
+        }
+        .sub-header-title { font-size: 14px; font-weight: 800; color: var(--text); }
+        .weather-chip-inline {
+          font-size: 12px;
+          color: var(--brand);
+          font-weight: 600;
+          cursor: pointer;
+          background: transparent;
+          border: none;
+          padding: 0;
+        }
+
+        /* ルート比較カード */
+        .route-card {
+          width: 100%;
+          text-align: left;
+          border: 1.5px solid var(--border);
+          background: var(--surface);
+          border-radius: 14px;
+          padding: 14px 16px;
+          cursor: pointer;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          transition: border-color 0.15s, background 0.15s;
+        }
+        .route-card:hover { border-color: #cbd5e1; }
+        .route-card.selected {
+          border-color: var(--brand);
+          background: var(--brand-soft);
+        }
+        .route-card-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          font-size: 13px;
+          font-weight: 700;
+          color: var(--text);
+        }
+        .route-card-name {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+        }
+        .route-swatch {
+          width: 14px;
+          height: 3.5px;
+          border-radius: 2px;
+          display: inline-block;
+        }
+        .route-card-bottom {
+          display: flex;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .route-time-wrap {
+          display: flex;
+          align-items: baseline;
+          gap: 8px;
+        }
+        .route-min {
+          font-size: 24px;
+          font-weight: 800;
+          color: var(--text);
+          line-height: 1;
+        }
+        .route-unit { font-size: 13px; font-weight: 700; margin-left: 1px; }
+        .route-dist { font-size: 13px; color: var(--sub); font-weight: 600; }
+        .hazard-tag {
+          font-size: 12px;
+          font-weight: 700;
+          white-space: nowrap;
+        }
+        .hazard-tag.warn { color: var(--hazard); }
+        .hazard-tag.safe { color: var(--brand); }
+
+        /* ステータス・アドバイス枠 */
+        .info-callout {
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          background: var(--muted);
+          color: var(--text);
+          font-size: 12.5px;
+          line-height: 1.5;
+          padding: 11px 12px;
+          border-radius: 12px;
+          border: 1px solid var(--border);
+        }
+
+        /* 気象・マップパネル用 */
+        .card-section {
+          background: var(--muted);
+          border: 1px solid var(--border);
+          border-radius: 14px;
+          padding: 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .card-section-title {
+          font-size: 12.5px;
+          font-weight: 700;
+          color: var(--sub);
+        }
+        .weather-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .weather-row input[type="number"] {
+          width: 72px;
+          padding: 6px 8px;
+          border: 1px solid var(--border);
+          border-radius: 8px;
+          text-align: right;
+          font-size: 14px;
+          font-weight: 600;
+          background: #fff;
+        }
+        .wind-info { font-size: 13px; color: var(--text); line-height: 1.5; }
+        .legend-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          font-size: 12px;
+          color: var(--sub);
+          flex-wrap: wrap;
+        }
+        .legend-dot {
+          width: 10px;
+          height: 10px;
+          border-radius: 50%;
+          display: inline-block;
+          margin-right: 4px;
+        }
+
+        /* 地図エリア */
+        .map-stage {
+          flex: 1;
+          min-width: 0;
+          position: relative;
+        }
+        #map {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+        }
+        .map-filter-light .leaflet-tile-pane {
+          filter: saturate(0.45) brightness(1.06) contrast(0.93);
+        }
+
+        /* 地図上の浮動コントロール */
+        .map-banner {
+          position: absolute;
+          top: 14px;
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 900;
+          background: var(--text);
+          color: #fff;
+          padding: 8px 14px;
+          border-radius: 999px;
+          font-size: 12.5px;
+          font-weight: 600;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+          max-width: calc(100% - 28px);
+        }
+        .map-banner button {
+          border: none;
+          border-radius: 999px;
+          padding: 4px 10px;
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .map-top-left-toggle {
+          position: absolute;
+          top: 14px;
+          left: 14px;
+          z-index: 850;
+          background: #fff;
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          padding: 8px 12px;
+          font-size: 12.5px;
+          font-weight: 700;
+          color: var(--text);
+          cursor: pointer;
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .map-top-right {
+          position: absolute;
+          top: 14px;
+          right: 14px;
+          z-index: 850;
+          display: flex;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 8px;
+        }
+        .fab-btn {
+          width: 42px;
+          height: 42px;
+          border-radius: 12px;
+          border: 1px solid var(--border);
+          background: #fff;
+          color: var(--text);
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+        }
+        .fab-btn:hover { background: var(--muted); }
+        .fab-btn.teal { color: var(--brand); }
+        .map-weather-pill {
+          background: rgba(255, 255, 255, 0.94);
+          border: 1px solid var(--border);
+          border-radius: 12px;
+          padding: 6px 10px;
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 12px;
+          font-weight: 700;
+          color: var(--text);
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+        }
+        .map-bottom-right {
+          position: absolute;
+          right: 14px;
+          bottom: 26px;
+          z-index: 850;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .zoom-stack {
+          display: flex;
+          flex-direction: column;
+          border-radius: 12px;
+          overflow: hidden;
+          border: 1px solid var(--border);
+          background: #fff;
+          box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+        }
+        .zoom-stack button {
+          width: 42px;
+          height: 40px;
+          border: none;
+          background: #fff;
+          color: var(--text);
+          font-size: 20px;
+          font-weight: 500;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .zoom-stack button:hover { background: var(--muted); }
+        .zoom-stack button + button { border-top: 1px solid var(--border); }
+
+        /* モーダル */
+        .modal-overlay {
+          position: fixed;
+          inset: 0;
+          background: rgba(15, 23, 42, 0.45);
+          z-index: 2000;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 16px;
+        }
+        .modal-card {
+          background: #fff;
+          padding: 22px;
+          border-radius: 16px;
+          width: 100%;
+          max-width: 400px;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+          max-height: 90dvh;
+          overflow-y: auto;
+        }
+        .modal-label {
+          font-size: 12px;
+          color: var(--sub);
+          font-weight: 700;
+          display: block;
+          margin-bottom: 4px;
+        }
+        .modal-input {
+          width: 100%;
+          padding: 9px 10px;
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          font-family: inherit;
+          font-size: 13.5px;
+          color: var(--text);
+        }
+        .modal-input:focus { outline: none; border-color: var(--brand); }
+
+        /* スマホ対応（ボトムシート風） */
+        @media (max-width: 768px) {
+          .topbar { padding: 0 12px; height: 54px; }
+          .brand { font-size: 15px; }
+          .nav-tab { padding: 0 8px; font-size: 12px; gap: 3px; }
+          .nav-tab svg { display: none; }
+          .report-cta { padding: 7px 11px; font-size: 12px; }
+          .workspace { flex-direction: column-reverse; }
+          .sidebar {
+            width: 100%;
+            max-height: 46dvh;
+            border-right: none;
+            border-top: 1px solid var(--border);
+            border-radius: 16px 16px 0 0;
+          }
+          .map-bottom-right { bottom: 18px; right: 10px; }
+          .map-top-right { top: 10px; right: 10px; }
+        }
       `}</style>
 
-      <div id="map" ref={mapContainerRef} />
-
-      <div id="panel">
-        <div className="panel-header">
-          <span>💧 水ハネ回避マップ</span>
+      {/* ヘッダー */}
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2.5C12 2.5 5 10.2 5 15a7 7 0 0 0 14 0c0-4.8-7-12.5-7-12.5Z" />
+              <path d="M9.5 15.5a3 3 0 0 0 3 2.5" />
+            </svg>
+          </span>
+          <span>水ハネ回避マップ</span>
         </div>
-        <div className="panel-content">
-          <div>
-            <div className="section-title">0. 場所を検索して出発地に設定</div>
-            <div style={{ display: "flex", gap: "8px" }}>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-                placeholder="例: 金沢駅"
-                style={{ flex: 1, padding: "8px", border: "1px solid var(--border)", borderRadius: "8px", fontFamily: "inherit", fontSize: "13px" }}
-              />
-              <button className="btn primary" onClick={handleSearch} style={{ width: "auto", padding: "8px 12px", fontSize: "13px" }}>
-                {searching ? "検索中..." : "検索"}
-              </button>
-            </div>
-          </div>
 
-          <div>
-            <div className="section-title">1. 地図タップの動作</div>
-            <div className="tabs">
-              <button
-                className={mode === "start" ? "active" : ""}
-                onClick={() => {
-                  setMode("start");
-                  setStatus("地図をタップして【出発地】を設定してください。");
-                }}
-              >
-                出発地
-              </button>
-              <button
-                className={mode === "goal" ? "active" : ""}
-                onClick={() => {
-                  setMode("goal");
-                  setStatus("地図をタップして【目的地】を設定してください。");
-                }}
-              >
-                目的地
-              </button>
-              <button
-                className={mode === "report" ? "active" : ""}
-                onClick={() => {
-                  setMode("report");
-                  setStatus("地図をタップして水たまり(水ハネ危険箇所)を追加できます。既存のピンをタップで削除。");
-                }}
-              >
-                水たまり追加/削除
-              </button>
-            </div>
-            <div style={{ marginTop: "8px", display: "flex", gap: "8px" }}>
-              <button className="btn" onClick={handleHere} style={{ flex: 1 }}>
-                現在地から報告
-              </button>
-              <button className="btn" onClick={handleClearAll}>
-                報告全消去
-              </button>
-            </div>
-          </div>
+        <nav className="nav-tabs" aria-label="メインメニュー">
+          <button
+            type="button"
+            className={`nav-tab ${activeTab === "map" && panelOpen ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("map");
+              setPanelOpen(true);
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z" />
+              <path d="M9 3v15M15 6v15" />
+            </svg>
+            マップ
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${activeTab === "route" && panelOpen ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("route");
+              setPanelOpen(true);
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="6" cy="19" r="2.5" />
+              <circle cx="18" cy="5" r="2.5" />
+              <path d="M8.5 19H12a3 3 0 0 0 3-3V8a3 3 0 0 1 3-3" />
+            </svg>
+            ルート検索
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${activeTab === "weather" && panelOpen ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("weather");
+              setPanelOpen(true);
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.3 8.6 3.5 3.5 0 0 0 7 19h10.5Z" />
+            </svg>
+            気象・データ
+          </button>
+        </nav>
 
-          <div className="section">
-            <div className="section-title">2. 気象・風の状況</div>
-            <div className="weather-row" style={{ marginBottom: "12px" }}>
-              <div style={{ fontSize: "13px" }}>
-                雨量:{" "}
-                <input
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  value={rain}
-                  onChange={(e) => setRain(parseFloat(e.target.value) || 0)}
-                />{" "}
-                mm/h
-              </div>
-              <button className="btn" onClick={handleGetRain}>
-                気象庁取得
+        <div className="top-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            title="使い方"
+            onClick={() => setShowHelp(true)}
+          >
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M9.5 9a2.5 2.5 0 1 1 3.7 2.2c-.8.4-1.2 1-1.2 1.8" />
+              <circle cx="12" cy="16.5" r="0.6" fill="currentColor" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="report-cta"
+            onClick={() => {
+              setMode("report");
+              setStatus("地図上の水ハネ箇所をタップするか、「現在地から報告」を押してください。");
+            }}
+          >
+            <span style={{ fontSize: "15px", lineHeight: 1 }}>＋</span>
+            <span>水はねを報告</span>
+          </button>
+        </div>
+      </header>
+
+      {/* メイン 2カラム */}
+      <div className="workspace">
+        {panelOpen && (
+          <aside className="sidebar">
+            <div className="sidebar-header">
+              <h1 className="sidebar-title">
+                {activeTab === "route"
+                  ? "ルート検索"
+                  : activeTab === "map"
+                  ? "マップ操作"
+                  : "気象・データ"}
+              </h1>
+              <button
+                type="button"
+                className="icon-btn"
+                title="パネルを閉じる"
+                onClick={() => setPanelOpen(false)}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
               </button>
             </div>
-            <div className="weather-row">
-              <div className="wind-info">
-                <div>
-                  風速: <b>{wind.speed || "-"}</b> m/s
+
+            {/* ルート検索タブ */}
+            {activeTab === "route" && (
+              <div className="sidebar-body">
+                <div className="endpoint-box">
+                  <div className="endpoint-list">
+                    <button
+                      type="button"
+                      className={`endpoint-row ${mode === "start" ? "active" : ""}`}
+                      onClick={() => {
+                        setMode("start");
+                        setStatus("地図をタップして出発地を設定してください。");
+                      }}
+                    >
+                      <span className="dot-start" />
+                      <div className="endpoint-text">
+                        <div className="endpoint-label">出発地</div>
+                        <div className={`endpoint-value ${hasStart ? "" : "empty"}`}>
+                          {hasStart ? startLabel || "地図上の地点" : "地図をタップまたは検索"}
+                        </div>
+                      </div>
+                    </button>
+                    <div className="endpoint-divider" />
+                    <button
+                      type="button"
+                      className={`endpoint-row ${mode === "goal" ? "active" : ""}`}
+                      onClick={() => {
+                        setMode("goal");
+                        setStatus("地図をタップして目的地を設定してください。");
+                      }}
+                    >
+                      <span className="dot-goal" />
+                      <div className="endpoint-text">
+                        <div className="endpoint-label">目的地</div>
+                        <div className={`endpoint-value ${hasGoal ? "" : "empty"}`}>
+                          {hasGoal ? goalLabel || "地図上の地点" : "地図をタップして設定"}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="swap-btn"
+                    title="出発地と目的地を入れ替え"
+                    onClick={handleSwapPoints}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M7 20V4m0 0-3 3m3-3 3 3" />
+                      <path d="M17 4v16m0 0-3-3m3 3 3-3" />
+                    </svg>
+                  </button>
                 </div>
-                <div>
-                  風向: <b>{wind.dirName}</b>
+
+                {/* キーワードで出発地検索 */}
+                <div className="search-bar">
+                  <input
+                    className="text-input"
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+                    placeholder="出発地を駅名・地名で検索（例: 金沢駅）"
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleSearch}
+                    disabled={searching}
+                  >
+                    {searching ? "検索中" : "検索"}
+                  </button>
                 </div>
-                <button className="btn" onClick={handleGetWind} style={{ marginTop: "6px", padding: "4px 8px" }}>
-                  風を取得
+
+                {/* トグル行（雨雲レーダー連動） */}
+                <div className="toggle-row">
+                  <span>雨雲レーダーを表示</span>
+                  <button
+                    type="button"
+                    className={`switch-btn ${radarActive ? "on" : ""}`}
+                    aria-pressed={radarActive}
+                    onClick={handleToggleRadar}
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn primary"
+                  style={{ width: "100%", padding: "11px 14px", fontSize: "14px" }}
+                  onClick={handleSearchRoute}
+                >
+                  回避ルートを検索
                 </button>
-              </div>
-              <svg id="compass-svg" viewBox="0 0 76 76">
-                <circle cx="38" cy="38" r="35" fill="#fff" stroke="#b6c9dc" strokeWidth="2" />
-                <text x="38" y="14" textAnchor="middle" fontSize="10" fill="#65717b" fontWeight="bold">
-                  北
-                </text>
-                <g style={{ transformOrigin: "38px 38px", transition: "transform 0.3s", transform: `rotate(${arrowDeg}deg)` }}>
-                  <path d="M38 18 L46 38 L41 38 L41 56 L35 56 L35 38 L30 38 Z" fill={arrowColor} stroke="#fff" strokeWidth="1" />
-                </g>
-              </svg>
-            </div>
-            <button className={`btn ${radarActive ? "active-toggle" : ""}`} onClick={handleToggleRadar} style={{ width: "100%", marginTop: "12px" }}>
-              雨雲レーダー (ナウキャスト) ☁️
-            </button>
-          </div>
 
-          <div>
-            <div className="section-title">3. ルート検索</div>
-            <button className="btn primary" onClick={handleSearchRoute}>
-              回避ルートを検索
-            </button>
-            {results && (
-              <div style={{ marginTop: "12px" }}>
-                <div className="result-row">
-                  <span>
-                    <span className="color-box" style={{ background: "#6b7977" }} />
-                    最短ルート
-                  </span>
-                  <b>{results.shortText}</b>
+                <div className="sub-header">
+                  <span className="sub-header-title">徒歩ルート</span>
+                  <button
+                    type="button"
+                    className="weather-chip-inline"
+                    onClick={() => setActiveTab("weather")}
+                  >
+                    雨 {rain}mm/h · 風 {wind.speed ?? "-"}m/s
+                  </button>
                 </div>
-                <div className="result-row">
-                  <span>
-                    <span className="color-box" style={{ background: "#1769d2" }} />
-                    回避ルート
-                  </span>
-                  <b style={{ color: "var(--prm)" }}>{results.avoidText}</b>
-                </div>
-                <div style={{ fontSize: "11px", color: "var(--sub)", marginTop: "4px" }}>
-                  ※地図上の道路色は危険度(黄:少, 橙:中, 赤:多)を示します。
+
+                {results && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                    <button
+                      type="button"
+                      className={`route-card ${selectedRoute === "avoid" ? "selected" : ""}`}
+                      onClick={() => setSelectedRoute("avoid")}
+                    >
+                      <div className="route-card-top">
+                        <span className="route-card-name">
+                          <span
+                            className="route-swatch"
+                            style={{
+                              background:
+                                selectedRoute === "avoid" ? "var(--route-active)" : "var(--route-sub)",
+                            }}
+                          />
+                          水はねを避ける
+                        </span>
+                        {selectedRoute === "avoid" && (
+                          <span style={{ color: "var(--brand)", fontWeight: 800 }}>✓</span>
+                        )}
+                      </div>
+                      <div className="route-card-bottom">
+                        <div className="route-time-wrap">
+                          <span className="route-min">
+                            {results.avoidMin}
+                            <span className="route-unit">分</span>
+                          </span>
+                          <span className="route-dist">{results.avoidText}</span>
+                        </div>
+                        <span
+                          className={`hazard-tag ${results.avoidCount > 0 ? "warn" : "safe"}`}
+                        >
+                          {results.avoidCount > 0
+                            ? `水はね ${results.avoidCount}か所`
+                            : "水はね 0か所"}
+                        </span>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`route-card ${selectedRoute === "short" ? "selected" : ""}`}
+                      onClick={() => setSelectedRoute("short")}
+                    >
+                      <div className="route-card-top">
+                        <span className="route-card-name">
+                          <span
+                            className="route-swatch"
+                            style={{
+                              background:
+                                selectedRoute === "short" ? "var(--route-active)" : "var(--route-sub)",
+                            }}
+                          />
+                          最短ルート
+                        </span>
+                        {selectedRoute === "short" && (
+                          <span style={{ color: "var(--brand)", fontWeight: 800 }}>✓</span>
+                        )}
+                      </div>
+                      <div className="route-card-bottom">
+                        <div className="route-time-wrap">
+                          <span className="route-min">
+                            {results.shortMin}
+                            <span className="route-unit">分</span>
+                          </span>
+                          <span className="route-dist">{results.shortText}</span>
+                        </div>
+                        <span
+                          className={`hazard-tag ${results.shortCount > 0 ? "warn" : "safe"}`}
+                        >
+                          {results.shortCount > 0
+                            ? `水はね ${results.shortCount}か所`
+                            : "水はね 0か所"}
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                )}
+
+                <div className="info-callout">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="var(--brand)"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    style={{ flexShrink: 0, marginTop: "2px" }}
+                  >
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 11v5" />
+                    <circle cx="12" cy="7.5" r="0.7" fill="var(--brand)" />
+                  </svg>
+                  <span>{status}</span>
                 </div>
               </div>
             )}
+
+            {/* マップ操作タブ */}
+            {activeTab === "map" && (
+              <div className="sidebar-body">
+                <div className="card-section">
+                  <div className="card-section-title">地図タップの動作</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "6px" }}>
+                    <button
+                      type="button"
+                      className={`btn ${mode === "start" ? "active-mode" : ""}`}
+                      onClick={() => {
+                        setMode("start");
+                        setStatus("地図をタップして出発地を設定してください。");
+                      }}
+                    >
+                      出発地
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn ${mode === "goal" ? "active-mode" : ""}`}
+                      onClick={() => {
+                        setMode("goal");
+                        setStatus("地図をタップして目的地を設定してください。");
+                      }}
+                    >
+                      目的地
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn ${mode === "report" ? "active-mode" : ""}`}
+                      onClick={() => {
+                        setMode("report");
+                        setStatus("地図をタップして水ハネ箇所を報告できます。既存ピンはタップで削除。");
+                      }}
+                    >
+                      報告ピン
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={handleHere}
+                  >
+                    現在地から水ハネを報告
+                  </button>
+                </div>
+
+                <div className="card-section">
+                  <div className="card-section-title">地図の表示</div>
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button
+                      type="button"
+                      className={`btn ${mapStyle === "light" ? "active-mode" : ""}`}
+                      style={{ flex: 1 }}
+                      onClick={() => setMapStyle("light")}
+                    >
+                      淡色風
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn ${mapStyle === "std" ? "active-mode" : ""}`}
+                      style={{ flex: 1 }}
+                      onClick={() => setMapStyle("std")}
+                    >
+                      標準
+                    </button>
+                  </div>
+                  <div className="legend-row">
+                    <span>
+                      <span className="legend-dot" style={{ background: "#2F7CF6" }} />
+                      選択中ルート
+                    </span>
+                    <span>
+                      <span className="legend-dot" style={{ background: "#8C9BA5" }} />
+                      別ルート
+                    </span>
+                    <span>
+                      <span className="legend-dot" style={{ background: "#e53935" }} />
+                      水ハネ箇所
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn danger"
+                  onClick={handleClearAll}
+                >
+                  すべての報告を消去
+                </button>
+
+                <div className="info-callout">
+                  <span>{status}</span>
+                </div>
+              </div>
+            )}
+
+            {/* 気象・データタブ */}
+            {activeTab === "weather" && (
+              <div className="sidebar-body">
+                <div className="card-section">
+                  <div className="card-section-title">現在の降水量（表示フィルタ連動）</div>
+                  <div className="weather-row">
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13.5px" }}>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={rain}
+                        onChange={(e) => setRain(parseFloat(e.target.value) || 0)}
+                      />
+                      <span>mm/h</span>
+                    </div>
+                    <button type="button" className="btn primary" onClick={handleGetRain}>
+                      雨量を取得
+                    </button>
+                  </div>
+                </div>
+
+                <div className="card-section">
+                  <div className="card-section-title">風向・風速（水ハネ飛散範囲に反映）</div>
+                  <div className="weather-row">
+                    <div className="wind-info">
+                      風速: <b>{wind.speed ?? "-"}</b> m/s
+                      <br />
+                      風向: <b>{wind.dirName}</b>
+                    </div>
+                    <svg width="56" height="56" viewBox="0 0 70 70" style={{ flexShrink: 0 }}>
+                      <circle cx="35" cy="35" r="30" fill="#ffffff" stroke="#e5ebef" strokeWidth="2" />
+                      <text x="35" y="14" textAnchor="middle" fill="#64748b" fontSize="10" fontWeight="700">
+                        N
+                      </text>
+                      <g
+                        style={{
+                          transformOrigin: "35px 35px",
+                          transform: `rotate(${arrowDeg}deg)`,
+                          transition: "transform 0.3s",
+                        }}
+                      >
+                        <path
+                          d="M35 16 L44 38 L39 38 L39 54 L31 54 L31 38 L26 38 Z"
+                          fill={arrowColor}
+                        />
+                      </g>
+                    </svg>
+                  </div>
+                  <button type="button" className="btn" onClick={handleGetWind}>
+                    風を取得
+                  </button>
+                </div>
+
+                <div className="card-section">
+                  <div className="toggle-row" style={{ padding: 0 }}>
+                    <span>雨雲レーダー（気象庁ナウキャスト）</span>
+                    <button
+                      type="button"
+                      className={`switch-btn ${radarActive ? "on" : ""}`}
+                      aria-pressed={radarActive}
+                      onClick={handleToggleRadar}
+                    >
+                      <span className="switch-knob" />
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn danger"
+                  onClick={handleClearAll}
+                >
+                  すべての報告を消去
+                </button>
+
+                <div className="info-callout">
+                  <span>{status}</span>
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* 右側マップエリア */}
+        <main className={`map-stage ${mapStyle === "light" ? "map-filter-light" : ""}`}>
+          <div id="map" ref={mapContainerRef} />
+
+          {!panelOpen && (
+            <button
+              type="button"
+              className="map-top-left-toggle"
+              onClick={() => setPanelOpen(true)}
+            >
+              パネルを開く
+            </button>
+          )}
+
+          {mode === "report" && (
+            <div className="map-banner">
+              <span>地図をタップして水ハネ箇所を選択</span>
+              <button
+                type="button"
+                style={{ background: "var(--brand)", color: "#fff" }}
+                onClick={handleHere}
+              >
+                現在地
+              </button>
+              <button
+                type="button"
+                style={{ background: "rgba(255,255,255,0.2)", color: "#fff" }}
+                onClick={() => setMode("goal")}
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          <div className="map-top-right">
+            <button
+              type="button"
+              className="fab-btn"
+              title="地図スタイルを切り替え（淡色風 / 標準）"
+              onClick={() => setMapStyle((s) => (s === "light" ? "std" : "light"))}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3 2 8l10 5 10-5-10-5Z" />
+                <path d="m2 12 10 5 10-5" />
+                <path d="m2 16 10 5 10-5" />
+              </svg>
+            </button>
+            <div className="map-weather-pill" title="現在の風向・風速・降水量">
+              <svg width="18" height="18" viewBox="0 0 70 70">
+                <g style={{ transformOrigin: "35px 35px", transform: `rotate(${arrowDeg}deg)` }}>
+                  <path d="M35 8 L50 42 L39 42 L39 62 L31 62 L31 42 L20 42 Z" fill={arrowColor} />
+                </g>
+              </svg>
+              <span>
+                {rain}mm/h · {wind.speed ?? "-"}m/s
+              </span>
+            </div>
           </div>
 
-          <div id="status">{status}</div>
-        </div>
+          <div className="map-bottom-right">
+            <button
+              type="button"
+              className="fab-btn teal"
+              title="現在地へ移動"
+              onClick={handleLocateMe}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+                <circle cx="12" cy="12" r="4" />
+                <circle cx="12" cy="12" r="8" strokeOpacity="0.4" />
+                <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+              </svg>
+            </button>
+            <div className="zoom-stack">
+              <button
+                type="button"
+                aria-label="拡大"
+                onClick={() => mapRef.current?.zoomIn()}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                aria-label="縮小"
+                onClick={() => mapRef.current?.zoomOut()}
+              >
+                −
+              </button>
+            </div>
+          </div>
+        </main>
       </div>
 
+      {/* 使い方ヘルプモーダル */}
+      {showHelp && (
+        <div className="modal-overlay" onClick={() => setShowHelp(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: 0, fontSize: "17px" }}>水ハネ回避マップの使い方</h3>
+            <ol style={{ margin: 0, paddingLeft: "18px", fontSize: "13px", lineHeight: 1.75, color: "var(--text)" }}>
+              <li>「出発地」と「目的地」を選んで地図をタップ（出発地は駅名検索も可能）します。</li>
+              <li>「回避ルートを検索」を押すと、水はねを避けるルートと最短ルートを比較できます。</li>
+              <li>ルートカードをクリックすると、青実線で地図上の表示ルートを切り替えられます。</li>
+              <li>右上の「＋ 水はねを報告」から、危険箇所の写真・コメント付き共有ができます。</li>
+            </ol>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => setShowHelp(false)}
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 報告モーダル */}
       {modalOpen && (
-        <div
-          style={{
-            display: "flex",
-            position: "fixed",
-            top: 0,
-            left: 0,
-            width: "100%",
-            height: "100%",
-            background: "rgba(0,0,0,0.5)",
-            zIndex: 2000,
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <div
-            style={{
-              background: "white",
-              padding: "20px",
-              borderRadius: "12px",
-              width: "90%",
-              maxWidth: "400px",
-              display: "flex",
-              flexDirection: "column",
-              gap: "12px",
-              boxShadow: "0 10px 25px rgba(0,0,0,0.3)",
-            }}
-          >
-            <h3 style={{ margin: 0, color: "var(--text)" }}>💧 水ハネを報告する</h3>
+        <div className="modal-overlay">
+          <div className="modal-card">
+            <h3 style={{ margin: 0, fontSize: "17px", color: "var(--text)" }}>水ハネを報告する</h3>
 
             <div>
-              <label style={{ fontSize: "12px", color: "var(--sub)", fontWeight: "bold" }}>発生日時</label>
+              <label className="modal-label">発生日時</label>
               <input
                 type="datetime-local"
+                className="modal-input"
                 value={reportTime}
                 onChange={(e) => setReportTime(e.target.value)}
-                style={{ width: "100%", padding: "8px", border: "1px solid var(--border)", borderRadius: "8px", fontFamily: "inherit", marginTop: "4px" }}
               />
             </div>
 
             <div>
-              <label style={{ fontSize: "12px", color: "var(--sub)", fontWeight: "bold" }}>その時の雨量 (mm/h)</label>
-              <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
+              <label className="modal-label">その時の雨量 (mm/h)</label>
+              <div style={{ display: "flex", gap: "8px" }}>
                 <input
                   type="number"
                   min="0"
-                  step="0.5"
+                  step="0.1"
+                  className="modal-input"
+                  style={{ flex: 1 }}
                   value={reportRain}
                   onChange={(e) => setReportRain(parseFloat(e.target.value) || 0)}
-                  style={{ flex: 1, padding: "8px", border: "1px solid var(--border)", borderRadius: "8px", fontFamily: "inherit" }}
                 />
                 <button
+                  type="button"
                   className="btn"
                   onClick={async () => {
                     if (!tempReportLoc) return;
                     setFetchingReportRain(true);
                     try {
-                      const r = await fetchRain(tempReportLoc.lat, tempReportLoc.lon);
+                      const r = await fetchAmedasRain(tempReportLoc.lat, tempReportLoc.lon);
                       if (r) setReportRain(r.rain);
                     } finally {
                       setFetchingReportRain(false);
                     }
                   }}
                 >
-                  {fetchingReportRain ? "取得中..." : "気象庁取得"}
+                  {fetchingReportRain ? "取得中..." : "現在地取得"}
                 </button>
               </div>
             </div>
 
             <div>
-              <label style={{ fontSize: "12px", color: "var(--sub)", fontWeight: "bold" }}>感想・状況（口コミ）</label>
+              <label className="modal-label">状況・コメント（任意）</label>
               <textarea
-                rows={3}
+                rows={2}
+                className="modal-input"
+                style={{ resize: "none" }}
                 value={reportComment}
                 onChange={(e) => setReportComment(e.target.value)}
-                placeholder="例: 道路が狭すぎて車から水ハネを受けた！"
-                style={{ width: "100%", padding: "8px", border: "1px solid var(--border)", borderRadius: "8px", resize: "none", fontFamily: "inherit", marginTop: "4px" }}
+                placeholder="例：車道が冠水して歩道まで水ハネあり"
               />
             </div>
 
             <div>
-              <label style={{ fontSize: "12px", color: "var(--sub)", fontWeight: "bold" }}>写真 (任意)</label>
-              <input type="file" accept="image/*" onChange={handlePhotoChange} style={{ width: "100%", fontSize: "13px", marginTop: "4px" }} />
+              <label className="modal-label">写真（任意）</label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoChange}
+                style={{ width: "100%", fontSize: "12px" }}
+              />
               {reportPhotoPreview && (
                 <img
                   src={reportPhotoPreview}
-                  alt="プレビュー"
-                  style={{ display: "block", maxWidth: "100%", maxHeight: "200px", marginTop: "8px", borderRadius: "8px", border: "1px solid var(--border)", objectFit: "contain" }}
+                  alt="preview"
+                  style={{
+                    display: "block",
+                    maxWidth: "100%",
+                    maxHeight: "140px",
+                    marginTop: "8px",
+                    borderRadius: "10px",
+                  }}
                 />
               )}
             </div>
 
-            <div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
+            <div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
               <button
+                type="button"
                 className="btn"
                 style={{ flex: 1 }}
                 onClick={() => {
@@ -1187,13 +2357,19 @@ const fmt = (d: number) => (d >= 1000 ? (d / 1000).toFixed(2) + " km" : Math.rou
               >
                 キャンセル
               </button>
-              <button className="btn primary" style={{ flex: 1, padding: "8px" }} disabled={submittingReport} onClick={handleSubmitReport}>
+              <button
+                type="button"
+                className="btn primary"
+                style={{ flex: 1 }}
+                disabled={submittingReport}
+                onClick={handleSubmitReport}
+              >
                 {submittingReport ? "送信中..." : "報告する"}
               </button>
             </div>
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }
