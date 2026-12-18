@@ -1015,7 +1015,7 @@ const [results, setResults] = useState<{
       advice = `すべてを避けるルートが見つかりません。最短ルート上に水はね警戒箇所が ${shortCount}か所あります。`;
     }
 
-    setStatus(advice);const arrowDeg = (wind.dir + 180) % 360;
+    setStatus(advice);
   };
 
  const arrowDeg = (wind.dir + 180) % 360;
