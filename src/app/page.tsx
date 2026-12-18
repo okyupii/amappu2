@@ -315,7 +315,6 @@ const [results, setResults] = useState<{
 
   
   const updatePins = () => {
-    const L = LRef.current;
 
     const L = LRef.current;
     const pinLayer = pinLayerRef.current;
@@ -409,11 +408,13 @@ const [results, setResults] = useState<{
       if (!mounted) return;
       LRef.current = L;
 
-      L.Icon.Default.mergeOptions({
+     L.Icon.Default.mergeOptions({
         iconRetinaUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png",
         iconUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png",
-        const map = L.map(mapContainerRef.current, { zoomControl: false }).setView([36.541, 136.658], 15);
-      
+        shadowUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png",
+      });
+
+      const map = L.map(mapContainerRef.current, { zoomControl: false }).setView([36.541, 136.658], 15);
       L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
 
       L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png", {
@@ -931,58 +932,80 @@ const [results, setResults] = useState<{
 
     if (!sp) {
       setStatus("経路が見つかりませんでした。");
+      setResults(null);
       return;
     }
 
-    L.polyline(
-      sp.nodes.map((id) => {
+    const toCoords = (nodeIds: string[]) =>
+      nodeIds.map((id) => {
         const n = G.nodes.get(id)!;
         return [n.lat, n.lon] as [number, number];
-      }),
-      { color: "#6b7977", weight: 5, dashArray: "4 6" }
-    ).addTo(routeLayerRef.current!);
+      });
 
-    if (ap) {
-      L.polyline(
-        ap.nodes.map((id) => {
-          const n = G.nodes.get(id)!;
-          return [n.lat, n.lon] as [number, number];
-        }),
-        { color: "#1769d2", weight: 6, opacity: 0.9 }
-      ).addTo(routeLayerRef.current!);
-    }
+    const shortCoords = toCoords(sp.nodes);
+    const avoidCoords = ap ? toCoords(ap.nodes) : shortCoords;
 
-const fmt = (d: number) => (d >= 1000 ? (d / 1000).toFixed(2) + " km" : Math.round(d) + " m");
+    const fmt = (d: number) => (d >= 1000 ? (d / 1000).toFixed(2) + " km" : Math.round(d) + " m");
     const shortDist = sp.edges.reduce((sum, e) => sum + e.len, 0);
     const avoidDist = ap ? ap.edges.reduce((sum, e) => sum + e.len, 0) : shortDist;
+    const shortMin = Math.max(1, Math.round(shortDist / 80));
+    const avoidMin = Math.max(1, Math.round(avoidDist / 80));
 
     // 危険度の合計を計算
     const shortRisk = sp.edges.reduce((sum, e) => sum + e.r, 0);
     const avoidRisk = ap ? ap.edges.reduce((sum, e) => sum + e.r, 0) : shortRisk;
 
+    // 経路上に影響する有効な水はね報告の件数をカウント
+    const countHazards = (edges: RoadEdge[]) => {
+      let count = 0;
+      for (const r of reportsRef.current) {
+        if (r.rain > rain && r.rain > 0) continue;
+        const shifted = { lat: r.lat + dy, lon: r.lon + dx };
+        if (edges.some((e) => dist(e.mid, shifted) < effectRad)) {
+          count++;
+        }
+      }
+      return count;
+    };
+    const shortCount = countHazards(sp.edges);
+    const avoidCount = ap ? countHazards(ap.edges) : shortCount;
+
+    const diffDist = Math.max(0, avoidDist - shortDist);
+    const diffMin = Math.max(1, Math.round(diffDist / 80));
+    const reduction =
+      shortRisk > 0.01
+        ? Math.max(0, Math.round(((shortRisk - avoidRisk) / shortRisk) * 100))
+        : 0;
+    const hasDetour = Boolean(ap) && (reduction >= 10 || avoidCount < shortCount);
+
     setResults({
       shortText: fmt(shortDist),
       avoidText: fmt(avoidDist),
+      shortMin,
+      avoidMin,
+      shortCount,
+      avoidCount,
+      reduction,
+      diffDist,
+      diffMin,
+      hasDetour,
+      shortCoords,
+      avoidCoords,
     });
+    setSelectedRoute(hasDetour ? "avoid" : "short");
 
     // 状況に応じたおすすめ一言コメントを作成
     let advice = "";
     if (shortRisk <= 0.01) {
-      advice = "✨ 最短ルート上に水ハネの危険はありません！そのまま快適に進めます。";
-    } else {
-      const diffDist = Math.max(0, avoidDist - shortDist);
-      const diffMin = Math.max(1, Math.round(diffDist / 80)); // 徒歩80m/分で換算
-      const reduction = Math.max(0, Math.round(((shortRisk - avoidRisk) / shortRisk) * 100));
-
-      if (reduction >= 10) {
-        if (diffDist < 20) {
-          advice = `💡 ほぼ同じ距離（+${Math.round(diffDist)}m）で、水ハネ危険度を ${reduction}% 減らせます！`;
-        } else {
-          advice = `💡 ＋約${diffMin}分（+${Math.round(diffDist)}m）遠回りするだけで、水ハネ危険度を ${reduction}% 減らせます！`;
-        }
+      advice = "最短ルート上に水ハネの危険はありません。そのまま快適に進めます。";
+    } else if (hasDetour) {
+      if (diffDist < 20) {
+        advice = `ほぼ同じ距離（+${Math.round(diffDist)}m）で、水ハネ危険度を ${reduction}% 減らせます。`;
       } else {
-        advice = "⚠️ 近くに迂回路がないため同じルートになります。車の通過に気をつけて進んでください！";
+        advice = `＋約${diffMin}分（+${Math.round(diffDist)}m）遠回りするだけで、水ハネ危険度を ${reduction}% 減らせます。`;
       }
+    } else {
+      advice = `すべてを避けるルートが見つかりません。最短ルート上に水はね警戒箇所が ${shortCount}か所あります。`;
     }
 
     setStatus(advice);
