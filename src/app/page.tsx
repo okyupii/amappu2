@@ -329,18 +329,18 @@ const [results, setResults] = useState<{
     const pinLayer = pinLayerRef.current;
     if (!L || !pinLayer) return;
     pinLayer.clearLayers();
-    if (sRef.current) {
-      L.marker([sRef.current.lat, sRef.current.lon])
+    if (sPRef.current) {
+      L.marker([sPRef.current.lat, sPRef.current.lon])
         .bindTooltip("出発", { permanent: true, direction: "top" })
         .addTo(pinLayer);
     }
-    if (gRef.current) {
-      L.marker([gRef.current.lat, gRef.current.lon])
+    if (gPRef.current) {
+      L.marker([gPRef.current.lat, gPRef.current.lon])
         .bindTooltip("到着", { permanent: true, direction: "top" })
         .addTo(pinLayer);
     }
-    setHasStart(Boolean(sRef.current));
-    setHasGoal(Boolean(gRef.current));
+    setHasStart(Boolean(sPRef.current));
+    setHasGoal(Boolean(gPRef.current));
   };
 
   // パネル開閉時に地図サイズを自動調整
@@ -379,10 +379,10 @@ const [results, setResults] = useState<{
   }, [results, selectedRoute]);
 
   const handleSwapPoints = () => {
-    if (!sRef.current && !gRef.current) return;
-    const tmp = sRef.current;
-    sRef.current = gRef.current;
-    gRef.current = tmp;
+    if (!sPRef.current || !gPRef.current) return;
+    const tmp = sPRef.current;
+    sPRef.current = gPRef.current;
+    gPRef.current = tmp;
     const tmpLabel = startLabel;
     setStartLabel(goalLabel);
     setGoalLabel(tmpLabel);
@@ -443,12 +443,12 @@ const [results, setResults] = useState<{
           openReportModal(lat, lng);
           return;
         }
-        if (modeRef.current === "start") {
-        sRef.current = { lat, lon: lng };
-        setStartLabel("地図上の地点"); // ← 追加
+if (modeRef.current === "start") {
+        sPRef.current = { lat, lon: lng };
+        setStartLabel("地図上の地点");
       } else {
-        gRef.current = { lat, lon: lng };
-        setGoalLabel("地図上の地点"); // ← 追加
+        gPRef.current = { lat, lon: lng };
+        setGoalLabel("地図上の地点");
         }
         updatePins();
         if (modeRef.current === "start" && !gPRef.current) {
